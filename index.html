@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Porcellini Cam</title>
+<style>
+:root{--bg:#eef3e2;--card:#fff;--ink:#24361f;--leaf:#3f7d3a;--carrot:#f08a24;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#172015;--card:#25321f;--ink:#eef3e2;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 ui-rounded,system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));max-width:640px;margin:auto}
+h1{font-size:2rem;margin:8px 0 16px}
+button,input{font:inherit;width:100%;border-radius:18px;padding:16px;margin:6px 0;border:2px solid var(--leaf)}
+button{background:var(--leaf);color:#fff;font-weight:700}
+button.alt{background:var(--card);color:var(--ink)}
+#talk{background:var(--carrot);border-color:var(--carrot);color:#24361f;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
+input{background:var(--card);color:var(--ink);text-align:center;letter-spacing:.15em}
+video{width:100%;background:#000;border-radius:24px;aspect-ratio:4/3;object-fit:contain}
+#code{font-size:2rem;font-weight:800;text-align:center;letter-spacing:.15em;background:var(--card);border-radius:18px;padding:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<h1>🐹 Porcellini Cam</h1>
+<section id="home">
+  <input id="pass" type="password" placeholder="Password (almeno 10 caratteri)" autocomplete="off">
+  <button id="asCam">Questo è l’iPad vicino ai porcellini</button>
+  <button id="asView" class="alt">Questo è il telefono in viaggio</button>
+</section>
+<section id="cam" hidden>
+  <p>Scrivi questo codice sul telefono. Non darlo a nessun altro.</p>
+  <div id="code"></div>
+</section>
+<section id="view" hidden>
+  <input id="inCode" placeholder="Codice dell’iPad" autocapitalize="characters" autocomplete="off">
+  <button id="connect">Collegati</button>
+</section>
+<p id="status" role="status"></p>
+<video id="video" playsinline autoplay hidden></video>
+<audio id="voice" autoplay></audio>
+<button id="sound" class="alt" hidden>Attiva audio</button>
+<button id="talk" hidden>Tieni premuto per parlare</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const say=t=>$('status').textContent=t;
+const PREFIX='porcellinicam-';
+const load=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const save=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let peer,stream,call,timer,lock,fails=0,blocked=0;
+const pw=()=>$('pass').value;
+const okPw=()=>pw().length>=10||(say('La password deve avere almeno 10 caratteri.'),false);
+
+function newCode(){
+  const a='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return [...crypto.getRandomValues(new Uint8Array(8))].map(n=>a[n%32]).join('');
+}
+async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+
+$('asCam').onclick=async()=>{
+  if(!okPw())return;
+  const secret=pw();
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640}},audio:true})}
+  catch(e){return say('Consenti l’uso di fotocamera e microfono, poi riprova.')}
+  $('home').hidden=true;$('cam').hidden=false;
+  $('video').hidden=false;$('video').muted=true;$('video').srcObject=stream;
+  const code=load('camCode')||newCode();save('camCode',code);
+  $('code').textContent=code;
+  keepAwake();
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepAwake()});
+  startCam(code,secret);
+};
+function startCam(code,secret){
+  peer=new Peer(PREFIX+code);
+  peer.on('open',()=>say('Pronto. Lascia questa pagina aperta e l’iPad in carica.'));
+  peer.on('connection',c=>c.on('data',d=>{
+    if(Date.now()<blocked)return c.close();
+    if(d!==secret){
+      if(++fails>=5){blocked=Date.now()+600000;fails=0}
+      say('Tentativo con password errata.');return c.close();
+    }
+    fails=0;
+    if(call)call.close();
+    call=peer.call(c.peer,stream);
+    call.on('stream',s=>{$('voice').srcObject=s;$('voice').play().catch(()=>{})});
+    say('Telefono collegato.');
+  }));
+  peer.on('disconnected',()=>setTimeout(()=>{if(!peer.destroyed)peer.reconnect()},3000));
+  peer.on('error',e=>{
+    say('Connessione persa, riprovo…');
+    if(e.type!=='peer-unavailable'){clearTimeout(timer);timer=setTimeout(()=>{peer.destroy();startCam(code,secret)},8000)}
+  });
+}
+
+$('asView').onclick=()=>{$('pass').placeholder='Password dell’iPad';$('view').prepend($('pass'));$('home').hidden=true;$('view').hidden=false;$('inCode').value=load('viewCode')||''};
+$('connect').onclick=async()=>{
+  const code=$('inCode').value.replace(/\s/g,'').toUpperCase();
+  if(code.length!==8)return say('Il codice ha 8 caratteri.');
+  if(!okPw())return;
+  if(!stream){
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+    catch(e){return say('Consenti l’uso del microfono, poi riprova.')}
+  }
+  mic(false);save('viewCode',code);
+  connect(code);
+};
+function connect(code){
+  clearTimeout(timer);
+  if(peer)peer.destroy();
+  say('Mi collego all’iPad…');
+  let got=false;
+  const retry=()=>{clearTimeout(timer);say('Non riesco a raggiungere l’iPad, riprovo…');timer=setTimeout(()=>connect(code),6000)};
+  const me=peer=new Peer();
+  me.on('open',()=>{const d=me.connect(PREFIX+code,{reliable:true});d.on('open',()=>d.send(pw()))});
+  me.on('call',c=>{
+    if(c.peer!==PREFIX+code)return c.close();
+    c.answer(stream);
+    c.on('stream',s=>{
+      got=true;clearTimeout(timer);
+      $('view').hidden=true;$('video').hidden=$('talk').hidden=$('sound').hidden=false;
+      $('video').srcObject=s;
+      $('video').play().catch(()=>say('Tocca “Attiva audio”.'));
+      say('Collegato.');
+    });
+    c.on('close',retry);
+    c.on('iceStateChanged',st=>{if(st==='failed'||st==='disconnected')retry();if(st==='connected')clearTimeout(timer)});
+  });
+  me.on('error',retry);
+  timer=setTimeout(()=>{if(!got)retry()},15000);
+}
+function mic(on){stream&&stream.getAudioTracks().forEach(t=>t.enabled=on)}
+$('sound').onclick=()=>{$('video').muted=false;$('video').play()};
+const talk=$('talk');
+talk.onpointerdown=e=>{talk.setPointerCapture(e.pointerId);mic(true);talk.textContent='Ti stanno sentendo…'};
+talk.onpointerup=talk.onpointercancel=()=>{mic(false);talk.textContent='Tieni premuto per parlare'};
+talk.oncontextmenu=e=>e.preventDefault();
+</script>
+</body>
+</html>
