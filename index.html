@@ -16,6 +16,7 @@ button{background:var(--leaf);color:#fff;font-weight:700}
 select{font:inherit;width:100%;padding:14px;margin:4px 0 8px;border-radius:18px;border:2px solid var(--leaf);background:var(--card);color:var(--ink)}
 button.alt{background:var(--card);color:var(--ink)}
 #talk{background:var(--carrot);border-color:var(--carrot);color:#24361f;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
+#turnBox input{letter-spacing:0}summary{padding:8px 0}
 input{background:var(--card);color:var(--ink);text-align:center;letter-spacing:.15em}
 video{width:100%;background:#000;border-radius:24px;aspect-ratio:4/3;object-fit:contain}
 #code{font-size:2rem;font-weight:800;text-align:center;letter-spacing:.15em;background:var(--card);border-radius:18px;padding:12px}
@@ -28,6 +29,12 @@ video{width:100%;background:#000;border-radius:24px;aspect-ratio:4/3;object-fit:
 <div id="front"><h1>Hello</h1><p>Questa è una prova.</p></div>
 <button id="key" aria-label="Accesso"></button>
 <div id="app" hidden>
+<details id="turnBox"><summary>Server TURN</summary>
+<input id="secret" type="password" placeholder="Codice segreto" autocomplete="off" autocapitalize="characters">
+<input id="tu" placeholder="Username TURN" autocomplete="off" autocapitalize="off" spellcheck="false">
+<input id="tp" type="password" placeholder="Password TURN" autocomplete="off">
+<button id="test" class="alt">Prova TURN</button>
+</details>
 <section id="home">
   <input id="pass" type="password" placeholder="Password (almeno 10 caratteri)" autocomplete="off">
   <button id="asCam">Tasto 1</button>
@@ -75,6 +82,37 @@ function newCode(){
 }
 async function keepAwake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
 
+function ice(){
+  const username=$('tu').value.trim(),credential=$('tp').value.trim(),list=[{urls:'stun:stun.relay.metered.ca:80'}];
+  if(username&&credential)list.push({username,credential,urls:['turn:global.relay.metered.ca:80','turn:global.relay.metered.ca:80?transport=tcp','turn:global.relay.metered.ca:443','turns:global.relay.metered.ca:443?transport=tcp']});
+  return list;
+}
+const opts=()=>$('tu').value.trim()&&$('tp').value.trim()?{config:{iceServers:ice()}}:{};
+for(const [id,key] of [['tu','turnUser'],['tp','turnPass']]){$(id).value=load(key)||'';$(id).oninput=()=>save(key,$(id).value.trim())}
+const BOX={s:'a78TGTWUV3sEmJIfrkqQIw==',i:'r+yLKGTKtdeokbDg',d:'EAo2OA+9r1hgLbaXOe3h7hebz9Ta22fQGk+WFooQfd6HXa46LnconSojLsj3Cb4TX5FbMVTENIVm5qlos5zc'};
+const bin=t=>Uint8Array.from(atob(t),x=>x.charCodeAt(0));
+$('secret').oninput=async()=>{
+  const code=$('secret').value.toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(code.length!==12)return;
+  try{
+    const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(code),'PBKDF2',false,['deriveKey']);
+    const k=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:bin(BOX.s),iterations:600000},base,{name:'AES-GCM',length:256},false,['decrypt']);
+    const [u,p]=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bin(BOX.i)},k,bin(BOX.d))));
+    $('tu').value=u;$('tp').value=p;save('turnUser',u);save('turnPass',p);$('secret').value='';
+    say('Dati TURN inseriti. Ora tocca Prova TURN.');
+  }catch(e){say('Codice segreto errato.')}
+};
+$('test').onclick=async()=>{
+  if(!opts().config)return say('Inserisci username e password TURN.');
+  say('Provo il server TURN…');
+  const pc=new RTCPeerConnection({iceServers:ice(),iceTransportPolicy:'relay'});
+  let done=false;
+  const end=t=>{if(done)return;done=true;pc.close();say(t)};
+  pc.onicecandidate=e=>{if(e.candidate&&e.candidate.candidate.includes(' relay '))end('✅ TURN funziona.')};
+  pc.createDataChannel('x');
+  await pc.setLocalDescription(await pc.createOffer());
+  setTimeout(()=>end('❌ TURN non risponde: controlla username e password.'),10000);
+};
 let taps=0,tapTimer;
 $('key').onclick=()=>{
   clearTimeout(tapTimer);tapTimer=setTimeout(()=>taps=0,3000);
@@ -97,7 +135,7 @@ $('asCam').onclick=async()=>{
   startCam(code,secret);
 };
 function startCam(code,secret){
-  peer=new Peer(PREFIX+code);
+  peer=new Peer(PREFIX+code,opts());
   peer.on('open',()=>say('Pronto. Lascia la pagina aperta e il dispositivo in carica.'));
   peer.on('connection',c=>{let auth=false;c.on('data',d=>{
     if(auth){queue=queue.then(()=>command(d)).catch(()=>{});return}
@@ -141,7 +179,7 @@ function connect(code){
   say('Mi collego…');
   let got=false;
   const retry=()=>{if(me!==peer)return;clearTimeout(timer);say('Non riesco a collegarmi, riprovo…');timer=setTimeout(()=>connect(code),6000)};
-  const me=peer=new Peer();
+  const me=peer=new Peer(opts());
   me.on('open',()=>{const d=data=me.connect(PREFIX+code,{reliable:true});d.on('open',()=>d.send(pw()));d.on('data',m=>{if(m.msg)say(m.msg)})});
   me.on('call',c=>{
     if(c.peer!==PREFIX+code)return c.close();
